@@ -17,10 +17,12 @@ def _t(name, description, properties=None, required=()):
 
 
 STR, NUM, INT = {"type": "string"}, {"type": "number"}, {"type": "integer"}
+VALUATION_LIMIT = 10   # get_asset_valuation calls in one PortfolioSpecialist run; past that the loop refuses them and points the model at get_portfolio_breakdown
 TOOLS = {
-    "get_portfolio_breakdown": _t("get_portfolio_breakdown", "The customer's positions, for a breakdown by asset class."),
+    "get_portfolio_breakdown": _t("get_portfolio_breakdown", "The customer's positions with their current values, cash included: the value of every holding, or a breakdown by asset class."),
     "list_assets": _t("list_assets", "The ids, symbols and names of the assets in an account.", {"account_id": STR}, ["account_id"]),
-    "get_asset_valuation": _t("get_asset_valuation", "The current valuation of one asset, with its recent daily closes.", {"account_id": STR, "asset_id": STR}, ["account_id", "asset_id"]),
+    "get_asset_valuation": _t("get_asset_valuation", "The current valuation of one asset, with its recent daily closes. For a few named assets; get_portfolio_breakdown values the whole portfolio in one call.",
+                              {"account_id": STR, "asset_id": STR}, ["account_id", "asset_id"]),
     "get_asset_positions": _t("get_asset_positions", "The positions of many assets of an account in one call. Give the asset names (symbols); returns each asset name and its position, the value held, and nothing else.",
                               {"account_id": STR, "assets": {"type": "array", "items": STR}}, ["account_id", "assets"]),
     "list_pending_trades": _t("list_pending_trades", "The customer's pending trades."),
@@ -43,7 +45,8 @@ SPECIALISTS = {
 }
 SYSTEM = {
     "PortfolioSpecialist": "You retrieve and summarize a verified customer's holdings and valuations using the provided tools only. Never estimate or invent a value you have not retrieved. "
-                           "list_assets returns the asset ids of an account; get_asset_valuation values one asset at a time.",
+                           "For the value of the portfolio or of every holding, call get_portfolio_breakdown once: it values every position, cash included. "
+                           f"Use list_assets and get_asset_valuation only for a few assets the customer names, at most {VALUATION_LIMIT} get_asset_valuation calls in a run.",
     "TradesSpecialist": "You list, propose changes to and apply changes to a customer's pending trades using the provided tools only. Never apply a change the customer has not confirmed.",
     "TransfersSpecialist": "You prepare and submit deposits and withdrawals using the provided tools only. Propose first, and submit only after the customer confirms the amount.",
     "TicketSpecialist": "You tell a customer where a ticket stands, using the check_ticket tool only. A ticket is the receipt for a trade, a transfer or a rebalance that was handed to the back office. "
@@ -113,17 +116,21 @@ async def backend(name, args):
 
 
 def portfolio_after_tools(name, r):
-    """PortfolioSpecialist's own code: the model gets the totals by asset class, not the raw positions."""
+    """PortfolioSpecialist's own code: the model gets the totals by asset class, not the raw positions, and how many holdings and how much cash they are."""
     if name != "get_portfolio_breakdown":
         return r
     summary = totals.summarize_breakdown(r.data)
+    cash = [p for p in r.data["positions"] if p["symbol"] == "CASH"]   # portfolio-service adds the cash balance as a position of its own
+    summary.update(holdings=len(r.data["positions"]) - len(cash), cash=round(sum(p["market_value"] for p in cash), 2))
     return ToolResult(jd(summary), data=summary, cards=[{"type": "allocation", "items": summary["allocation"]}] if summary["allocation"] else [])
 
 
 def specialist(service):
     """The agent of a specialist service."""
     name, _, _, tool_names = SPECIALISTS[service]
-    return Agent(name, SYSTEM[name], [TOOLS[t] for t in tool_names], backend, portfolio_after_tools if name == "PortfolioSpecialist" else None)
+    portfolio = name == "PortfolioSpecialist"
+    return Agent(name, SYSTEM[name], [TOOLS[t] for t in tool_names], backend, portfolio_after_tools if portfolio else None,
+                 {"get_asset_valuation": (VALUATION_LIMIT, "get_portfolio_breakdown")} if portfolio else None)
 
 
 def concierge(conversation_id, customer):

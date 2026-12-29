@@ -15,7 +15,7 @@ ASK = {"portfolio": "ask_portfolio_specialist", "trades": "ask_trades_specialist
 WHAT = {"get_portfolio_breakdown": "load your portfolio", "list_assets": "value your assets", "get_asset_valuation": "value your assets", "get_asset_positions": "value your assets", "list_pending_trades": "load your pending trades",
         "propose_trade_change": "change that trade", "apply_trade_change": "apply that change", "propose_transfer": "prepare that transfer", "apply_transfer": "submit that transfer",
         "propose_rebalance": "build a rebalance plan", "apply_rebalance": "apply the rebalance", "check_ticket": "check your ticket"}
-VALUATION_BATCH = 10   # valuations the model asks for in one request
+LIMITED = "ToolLimitError"   # the answer to a call past its tool's limit (loop.Agent.limits)
 # What the Concierge tells the customer when a turn fails: what it was doing, not how it failed, and to try again later. Retrying at once would fail
 # the same way, so no agent retries a failed turn by itself.
 PROBLEM = ["Sorry, {first}, I ran into a problem while {doing}, so I couldn't finish. Please try again later.",
@@ -236,24 +236,20 @@ def _relay(c, first):
 
 def portfolio_specialist(system, messages, tools):
     q, done = text_of(messages[0]), calls_made(messages)
+    refused = [c for c in done if c["error"] and c["result"].startswith(LIMITED)]   # past the limit of get_asset_valuation: fall back to the breakdown
+    done = [c for c in done if not (c["error"] and c["result"].startswith(LIMITED))]
     if failure(done):
         return failure(done)
-    if re.search(r"valu", q, re.I):
-        account = (re.search(r"ACC-\d+", q) or [""])[0]
-        if not done:
-            return [call("list_assets", account_id=account)]
-        assets = json.loads(done[0]["result"])["assets"]
-        if "get_asset_positions" in {t["name"] for t in tools}:   # the bulk tool: every asset name in one call, only name and position back
-            if len(done) == 1:
-                return [call("get_asset_positions", account_id=account, assets=[a["symbol"] for a in assets])]
-            total = sum(p["position"] for p in json.loads(done[1]["result"]))
-            return text(f"All {len(assets)} assets are valued. Together they are worth {money(total)}.")
-        valued = {c["input"]["asset_id"] for c in done[1:]}
-        todo = [a["asset_id"] for a in assets if a["asset_id"] not in valued][:VALUATION_BATCH]
-        if todo:
-            return [call("get_asset_valuation", account_id=account, asset_id=a) for a in todo]
-        total = sum(json.loads(c["result"])["market_value"] for c in done[1:])
-        return text(f"All {len(assets)} assets are valued. Together they are worth {money(total)}.")
+    if re.search(r"valu", q, re.I) or refused:
+        # the value of every holding, even when asked for one asset at a time: one get_portfolio_breakdown call values every position, so the run
+        # makes two model calls and the history stays small, however many assets the account holds
+        breakdown = next((c for c in done if c["name"] == "get_portfolio_breakdown"), None)
+        if not breakdown:
+            return [call("get_portfolio_breakdown")]
+        s = json.loads(breakdown["result"])
+        if not s["holdings"]:
+            return text("This account holds nothing yet.")
+        return text(f"All {s['holdings']} assets are valued. Together they are worth {money(s['total_value'] - s['cash'])}, and your cash balance is {money(s['cash'])}.")
     if not done:
         return [call("get_portfolio_breakdown")]
     items = json.loads(done[-1]["result"])["allocation"]
