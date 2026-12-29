@@ -37,6 +37,8 @@ def whale_turn(monkeypatch):
     async def no_faults(name):
         return None
     monkeypatch.setattr(faults, "get", no_faults)
+    quiet = TracerProvider()   # the run's spans go nowhere: test_loadgen reads every span of the global provider
+    monkeypatch.setattr(telemetry, "tracer", lambda: quiet.get_tracer("test"))
     return asyncio.run(loop.run(tools.specialist("portfolio-specialist"), [{"role": "user", "content": QUESTION}], {}))
 
 

@@ -67,5 +67,6 @@ Model each one on its builder in `concierge/processes.py` (same span names and a
 ## Telemetry rules
 
 - Spans come from real work: one span per step, an explicit status, `telemetry.fail` for failures. Put `ticket.id`, `account.id`, `app.customer.id`, `app.customer.name` (`customers.attrs()` gives both) and the business ids (`order.id`, `transfer.id`) on the root span of a process.
+- Agent runs (`agents/loop.py`, `model.py`) follow the OpenTelemetry GenAI semantic conventions: `invoke_agent <Agent>` for a run, and under it `chat <model>` for each model call (the provider's `POST` under that) and `execute_tool <tool>` for each tool call. Token usage (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`) is on the `chat` spans only, so a sum over them counts each token once. All of these spans carry `app.customer.id` and `app.customer.name`; all but the `POST` carry `gen_ai.conversation.id`. A failure sets `error.type` (`ContextWindowExceededError`, `CancelledError`, a tool's error type); `app.agent.outcome` and `app.tool.outcome` carry the outcome of the run and of each tool call.
 - Never put the word "moov" in any span, log, metric or attribute.
 - The orb's shell sets `OTEL_EXPORTER_OTLP_ENDPOINT` to Honeycomb. Run everything with `FAKECO_LOCAL=1` (never with `FAKECO_EXPORT=1`), so nothing is sent.
