@@ -2,11 +2,11 @@
 
 A run is traced with the spans of the OpenTelemetry GenAI semantic conventions: `invoke_agent <Agent>` for the run, and under it `chat <model>` for
 each model call (model.create makes it) and `execute_tool <tool>` for each tool call. Every one of them carries what is known about the run (`base`:
-the conversation and the customer).
+the conversation and the customer). A tool span also records the tool's arguments and result, redacted (content.py).
 """
 import asyncio, contextlib, dataclasses, logging, time
 
-from .. import config, model, telemetry
+from .. import config, content, model, telemetry
 from . import policies
 
 log = logging.getLogger("fakeco.agents")
@@ -89,6 +89,7 @@ async def _tool(agent, use, base):
     name, args = use["name"], use["input"]
     with _span(f"execute_tool {name}", {**base, "gen_ai.operation.name": "execute_tool", "gen_ai.agent.name": agent.name, "gen_ai.tool.name": name,
                                          "gen_ai.tool.call.id": use["id"], "gen_ai.tool.type": "function"}) as sp:
+        content.set_value(sp, "gen_ai.tool.call.arguments", args, base)
         try:
             r = await agent.execute(name, args)
         except asyncio.CancelledError:
@@ -98,6 +99,7 @@ async def _tool(agent, use, base):
             r = ToolResult(f"{type(e).__name__}: {e}", error=(type(e).__name__, str(e)), outcome="error")
         if r.error:   # what the model is told: a failure (5xx, timeout), or an answer such as "no such trade" (4xx; its outcome stays ok)
             telemetry.fail(sp, *r.error)
+        content.set_value(sp, "gen_ai.tool.call.result", r.text, base)   # what the tool returned; the model may read less (after_tools)
         sp.set_attribute("app.tool.outcome", r.outcome)
         return r
 
