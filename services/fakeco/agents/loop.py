@@ -2,11 +2,11 @@
 
 A run is traced with the spans of the OpenTelemetry GenAI semantic conventions: `invoke_agent <Agent>` for the run, and under it `chat <model>` for
 each model call (model.create makes it) and `execute_tool <tool>` for each tool call. Every one of them carries what is known about the run (`base`:
-the conversation and the customer). A tool span also records the tool's arguments and result, redacted (content.py).
+the conversation and the customer).
 """
 import asyncio, contextlib, dataclasses, logging, time
 
-from .. import config, content, model, telemetry
+from .. import config, model, telemetry
 from . import policies
 
 log = logging.getLogger("fakeco.agents")
@@ -38,6 +38,7 @@ class Agent:
     tools: list                     # tool definitions (Messages API)
     execute: object                 # async (tool name, arguments) -> ToolResult
     after_tools: object = None      # the agent's own code on a tool result: (tool name, ToolResult) -> ToolResult; a bug in it is an agent bug
+    limits: dict = None             # tool name -> (most calls in one run, the tool the model is told to call instead)
 
 
 @dataclasses.dataclass
@@ -68,11 +69,26 @@ def _span(name, attributes):
             raise
 
 
+def _limited(agent):
+    """The agent of one run, with agent.limits: a call past its tool's limit does not run, and the model is told which tool to call instead."""
+    if not agent.limits:
+        return agent
+    made = {}
+
+    async def execute(name, args):
+        made[name] = made.get(name, 0) + 1   # counted before the call runs, so the calls of one model request count in their order
+        most, instead = agent.limits.get(name, (None, None))
+        if most is not None and made[name] > most:
+            message = f"{name} is limited to {most} calls in one run; call {instead} instead"
+            return ToolResult(f"ToolLimitError: {message}", error=("ToolLimitError", message))
+        return await agent.execute(name, args)
+    return dataclasses.replace(agent, execute=execute)
+
+
 async def _tool(agent, use, base):
     name, args = use["name"], use["input"]
     with _span(f"execute_tool {name}", {**base, "gen_ai.operation.name": "execute_tool", "gen_ai.agent.name": agent.name, "gen_ai.tool.name": name,
                                          "gen_ai.tool.call.id": use["id"], "gen_ai.tool.type": "function"}) as sp:
-        content.set_value(sp, "gen_ai.tool.call.arguments", args, base)
         try:
             r = await agent.execute(name, args)
         except asyncio.CancelledError:
@@ -82,7 +98,6 @@ async def _tool(agent, use, base):
             r = ToolResult(f"{type(e).__name__}: {e}", error=(type(e).__name__, str(e)), outcome="error")
         if r.error:   # what the model is told: a failure (5xx, timeout), or an answer such as "no such trade" (4xx; its outcome stays ok)
             telemetry.fail(sp, *r.error)
-        content.set_value(sp, "gen_ai.tool.call.result", r.text, base)   # what the tool returned; the model may read less (after_tools)
         sp.set_attribute("app.tool.outcome", r.outcome)
         return r
 
@@ -91,7 +106,7 @@ async def run(agent, messages, base, *, system=None, stall=False, attrs=None, on
     """One agent run for the newest message of `messages`, as the span `invoke_agent <Agent>`. base: what is known about the run (the conversation,
     the customer), for every span of the run; attrs: for the agent span only (the prompt version). on_start: called with the agent span, as soon as
     it starts."""
-    system = system or agent.system
+    system, agent = system or agent.system, _limited(agent)
     res, msgs, cycles = Result(), list(messages), 0
     with _span(f"invoke_agent {agent.name}", {"gen_ai.provider.name": config.PROVIDER, **base, **(attrs or {}), "gen_ai.operation.name": "invoke_agent",
                                                "gen_ai.agent.name": agent.name, "gen_ai.request.model": config.model_for(agent.name)}) as sp:
