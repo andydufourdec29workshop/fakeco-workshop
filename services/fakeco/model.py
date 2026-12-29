@@ -110,9 +110,9 @@ async def _answer(agent, name, system, messages, tools, decide, stall, customer)
         message = f"prompt is too long: {in_tok} tokens > {config.CONTEXT_LIMIT_TOKENS} maximum"
         await _post(400, random.uniform(.4, .9), message, attrs=customer)
         raise ModelError("ContextWindowExceededError", message, 400)
-    content = decide(system, messages, tools)
-    out_tok = max(1, len(jd(content)) // 4)
-    reason = "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn"
+    blocks = decide(system, messages, tools)
+    out_tok = max(1, len(jd(blocks)) // 4)
+    reason = "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
     if await faults.hit("model_rate_limit"):
         await _post(429, random.uniform(.06, .15), "provider rate limit (HTTP 429)", attrs=customer)
         await asyncio.sleep(random.uniform(.5, 1.5) * speed())
@@ -122,5 +122,5 @@ async def _answer(agent, name, system, messages, tools, decide, stall, customer)
     noise, factor = math.exp(random.gauss(0, .22)), await faults.factor("model_slow") * weight(name)
     first = (.6 + in_tok / 25_000 + 1.3 * results) * noise * factor   # until the first token
     await _post(200, first + 6 * out_tok / 1000 * noise * factor, attrs=customer)
-    return {"id": new_id("msg_"), "role": "assistant", "model": name, "content": content, "stop_reason": reason,
+    return {"id": new_id("msg_"), "role": "assistant", "model": name, "content": blocks, "stop_reason": reason,
             "usage": {"input_tokens": in_tok, "output_tokens": out_tok}}
