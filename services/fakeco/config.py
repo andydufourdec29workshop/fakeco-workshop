@@ -73,6 +73,11 @@ def fault_attributes():
     return os.environ.get("FAKECO_FAULT_ATTRIBUTES", "off").strip().lower() == "on"
 
 
+def genai_content():
+    """False when FAKECO_GENAI_CONTENT is "off": the agent spans then record no messages, tool arguments or tool results (content.py)."""
+    return os.environ.get("FAKECO_GENAI_CONTENT", "on").strip().lower() != "off"
+
+
 def url(service):
     """Base URL of another service: its Kubernetes Service, or a local port when FAKECO_LOCAL=1."""
     if os.environ.get("FAKECO_LOCAL") == "1":
